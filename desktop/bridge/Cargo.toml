@@ -1,0 +1,9 @@
+[package]
+name = "job-tracker-bridge"
+version = "0.1.0"
+description = "Long-running stdio client for the jobtracker Python core"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
