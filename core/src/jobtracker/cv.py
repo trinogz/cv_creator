@@ -7,12 +7,14 @@ for the selected role and language.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import shutil
 import subprocess
 import unicodedata
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
@@ -33,18 +35,71 @@ def db2cv_root() -> Path:
     return Path(__file__).resolve().parents[4] / "db2cv"
 
 
+_CV_FILES: ContextVar[dict | None] = ContextVar("cv_files", default=None)
+
+
+def bind_cv_files(files: dict | None):
+    return _CV_FILES.set(files)
+
+
+def reset_cv_files(token) -> None:
+    _CV_FILES.reset(token)
+
+
+def using_shared_cv() -> bool:
+    files = _CV_FILES.get()
+    return files is None or bool(files.get("shared", True))
+
+
 def document_path() -> Path:
+    files = _CV_FILES.get()
+    if files and files.get("document"):
+        return Path(files["document"])
     return db2cv_root() / "data" / "cv.json"
 
 
-def load_document() -> dict:
-    path = document_path()
-    if not path.is_file():
-        raise DomainError(f"CV document not found at {path}.")
-    document = json.loads(path.read_text(encoding="utf-8"))
+def load_document(path: Path | None = None) -> dict:
+    target = document_path() if path is None else path
+    if not target.is_file():
+        raise DomainError(f"CV document not found at {target}.")
+    document = json.loads(target.read_text(encoding="utf-8"))
     if not isinstance(document, dict):
         raise DomainError("CV document must be a JSON object.")
     return document
+
+
+def blank_document(person: dict, template: dict | None = None) -> dict:
+    """An empty CV with the same role and language slots as the shared document."""
+    roles: dict = {}
+    source_roles = (template or {}).get("roles") or {}
+    if isinstance(source_roles, dict) and source_roles:
+        for slug, copy in source_roles.items():
+            roles[slug] = {}
+            if isinstance(copy, dict):
+                for code, _name in LANGUAGES:
+                    if code in copy:
+                        roles[slug][code] = {"tagline": "", "headline": ""}
+    if not roles:
+        for slug in ("data_scientist", "data_engineer", "python_web_developer"):
+            roles[slug] = {code: {"tagline": "", "headline": ""} for code, _name in LANGUAGES}
+    return {
+        "contractVersion": 1,
+        "person": {
+            "given_name": str(person.get("given_name") or ""),
+            "family_name": str(person.get("family_name") or ""),
+            "email": person.get("email"),
+            "phone": person.get("phone"),
+            "linkedin": person.get("linkedin"),
+            "github": person.get("github"),
+            "address": person.get("address"),
+        },
+        "roles": roles,
+        "jobs": [],
+        "education": [],
+        "talks": [],
+        "projects": [],
+        "languages": [],
+    }
 
 
 def catalog(document: dict | None = None) -> dict:
@@ -126,7 +181,115 @@ def view_document(document: dict, role: str, lang: str) -> dict:
         "headline": copy.get("headline") or "",
         "skills": skills,
         "jobs": jobs,
+        "education": _education_for(document, lang),
     }
+
+
+def _education_for(document: dict, lang: str) -> list[dict]:
+    entries = []
+    for index, item in enumerate(document.get("education") or []):
+        translation = (item.get("translations") or {}).get(lang)
+        if not isinstance(translation, dict):
+            continue
+        title = str(translation.get("title") or "").strip()
+        if not title:
+            continue
+        entries.append(
+            {
+                "index": index,
+                "period": str(item.get("period") or ""),
+                "title": title,
+                "detail": str(translation.get("detail") or ""),
+            }
+        )
+    return entries
+
+
+def apply_copy_edit(document: dict, role: str, lang: str, *, tagline: str, headline: str) -> dict:
+    roles = document.setdefault("roles", {})
+    if role not in roles:
+        raise DomainError(f"Unknown CV role {role}.")
+    copy = roles[role].setdefault(lang, {})
+    if not isinstance(copy, dict):
+        raise DomainError("That role copy cannot be edited.")
+    title = " ".join(str(tagline).split())
+    paragraph = " ".join(str(headline).split())
+    if not title:
+        raise DomainError("Write the header first.")
+    if len(title) > 120:
+        raise DomainError("Keep the header under 120 characters.")
+    if len(paragraph) > 800:
+        raise DomainError("Keep the pickup paragraph under 800 characters.")
+    copy["tagline"] = title
+    copy["headline"] = paragraph
+    return view_document(document, role, lang)
+
+
+def apply_education_edit(
+    document: dict,
+    lang: str,
+    *,
+    op: str,
+    index: object = None,
+    period: str = "",
+    title: str = "",
+    detail: str = "",
+) -> None:
+    education = document.setdefault("education", [])
+    if op == "add":
+        education.append(_education_entry(period, title, detail, lang))
+        return
+    position = _education_index(education, index)
+    if op == "remove":
+        education.pop(position)
+        return
+    if op != "update":
+        raise DomainError("Unknown education edit.")
+    entry = education[position]
+    entry["period"] = _education_period(period)
+    translations = entry.setdefault("translations", {})
+    current = translations.get(lang) if isinstance(translations.get(lang), dict) else {}
+    current["title"] = _education_title(title)
+    current["detail"] = " ".join(str(detail).split())
+    translations[lang] = current
+
+
+def _education_entry(period: str, title: str, detail: str, lang: str) -> dict:
+    return {
+        "period": _education_period(period),
+        "translations": {
+            lang: {
+                "title": _education_title(title),
+                "detail": " ".join(str(detail).split()),
+            }
+        },
+    }
+
+
+def _education_period(period: str) -> str:
+    text = " ".join(str(period).split())
+    if not text:
+        raise DomainError("Write the education period first.")
+    if len(text) > 40:
+        raise DomainError("Keep the education period under 40 characters.")
+    return text
+
+
+def _education_title(title: str) -> str:
+    text = " ".join(str(title).split())
+    if not text:
+        raise DomainError("Write the education title first.")
+    if len(text) > 200:
+        raise DomainError("Keep the education title under 200 characters.")
+    return text
+
+
+def _education_index(education: list, index: object) -> int:
+    if isinstance(index, bool) or not isinstance(index, int):
+        raise DomainError("Choose an education entry.")
+    if index < 0 or index >= len(education):
+        raise DomainError("That education entry is gone.")
+    return index
 
 
 def compile_tex(role: str, lang: str, *, out_root: Path) -> dict:
@@ -134,6 +297,21 @@ def compile_tex(role: str, lang: str, *, out_root: Path) -> dict:
     selected = view_document(document, role, lang)
     out_dir = out_root / role / lang
     out_dir.mkdir(parents=True, exist_ok=True)
+    if not using_shared_cv():
+        pdf = _compile_personal_pdf(
+            out_dir,
+            tagline=str(selected.get("tagline") or ""),
+            headline=str(selected.get("headline") or ""),
+            document=document,
+            role=role,
+            lang=lang,
+        )
+        return {
+            "directory": str(out_dir),
+            "root": str(out_dir / "00cv.tex"),
+            "pdf": str(pdf),
+            **pdf_report(role, lang, out_root=out_root),
+        }
     pdf = _compile_pdf(
         out_dir,
         tagline=str(selected.get("tagline") or ""),
@@ -151,10 +329,15 @@ def compile_tex(role: str, lang: str, *, out_root: Path) -> dict:
 
 
 def pdf_filename(document: dict, lang: str, role: str) -> str:
-    """software_dev_cv_en.pdf from the role and language."""
+    """cv_software_dev_ada_lovelace.pdf from the position and this person."""
     position = _position_token(document, role, lang)
-    code = _file_token(lang) or "en"
-    return f"{position}_cv_{code}.pdf"
+    person = document.get("person") or {}
+    name = " ".join(
+        part
+        for part in (str(person.get("given_name") or "").strip(), str(person.get("family_name") or "").strip())
+        if part
+    )
+    return f"cv_{position}_{_file_token(name) or 'name'}.pdf"
 
 
 def _position_token(document: dict, role: str, lang: str) -> str:
@@ -313,11 +496,197 @@ def _compile_pdf(
     pdf = out_dir / pdf_filename(document, lang, role)
     if pdf != built:
         built.replace(pdf)
-    for stale in out_dir.glob("*_cv_*.pdf"):
+    for stale in (*out_dir.glob("*_cv_*.pdf"), *out_dir.glob("cv_*.pdf")):
         if stale != pdf:
             stale.unlink()
     publish_pdf(pdf, role)
     return pdf
+
+
+def _compile_personal_pdf(
+    out_dir: Path,
+    *,
+    tagline: str,
+    headline: str,
+    document: dict,
+    role: str,
+    lang: str,
+) -> Path:
+    """Build a CV from this person's own document, without the shared template body."""
+    source = template_dir()
+    cls = source / "documentcv.cls"
+    if not cls.is_file():
+        raise DomainError(f"CV template is missing documentcv.cls.")
+    shutil.copyfile(cls, out_dir / "documentcv.cls")
+    person = document.get("person") or {}
+    who = " ".join(
+        part
+        for part in (
+            str(person.get("given_name") or "").strip(),
+            str(person.get("family_name") or "").strip(),
+        )
+        if part
+    )
+    (out_dir / "01experience.tex").write_text(
+        _personal_experience(document, role, lang),
+        encoding="utf-8",
+    )
+    (out_dir / "02education.tex").write_text(
+        _education_tex(document, lang),
+        encoding="utf-8",
+    )
+    (out_dir / "03projects.tex").write_text("% no projects\n", encoding="utf-8")
+    (out_dir / "00cv.tex").write_text(
+        _personal_root(person, who=who, tagline=tagline, headline=headline),
+        encoding="utf-8",
+    )
+    fonts = source / "fonts"
+    link = out_dir / "fonts"
+    if fonts.is_dir() and not link.exists():
+        link.symlink_to(fonts, target_is_directory=True)
+    engine = shutil.which("xelatex")
+    if engine is None:
+        raise DomainError("xelatex is not installed, so the CV cannot become a PDF.")
+    for _pass in range(2):
+        completed = subprocess.run(
+            [engine, "-interaction=nonstopmode", "-halt-on-error", "00cv.tex"],
+            cwd=out_dir,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if completed.returncode != 0:
+            log = (completed.stdout or completed.stderr or "").strip().splitlines()
+            tail = "\n".join(log[-12:])
+            raise DomainError(f"LaTeX failed to build the PDF.\n{tail}")
+    built = out_dir / "00cv.pdf"
+    if not built.is_file():
+        raise DomainError("LaTeX finished without a PDF.")
+    pdf = out_dir / pdf_filename(document, lang, role)
+    if pdf != built:
+        built.replace(pdf)
+    for stale in (*out_dir.glob("*_cv_*.pdf"), *out_dir.glob("cv_*.pdf")):
+        if stale != pdf:
+            stale.unlink()
+    publish_pdf(pdf, role)
+    return pdf
+
+
+def _personal_root(person: dict, *, who: str, tagline: str, headline: str) -> str:
+    social = []
+    if person.get("phone"):
+        social.append(f"    \\smartphone{{{_tex_escape(str(person['phone']))}}}")
+    if person.get("address"):
+        social.append(f"    \\address{{{_tex_escape(str(person['address']))}}}")
+    if person.get("github"):
+        social.append(f"    \\github{{{_tex_escape(str(person['github']))}}}")
+    if person.get("linkedin"):
+        social.append(f"    \\linkedin{{{_tex_escape(str(person['linkedin']))}}}")
+    if person.get("email"):
+        social.append(f"    \\email{{{_tex_escape(str(person['email']))}}}")
+    social_block = "\n".join(social) if social else "    % no contact"
+    title = (who + " - " if who else "") + "CV" + (f" - {tagline}" if tagline else "")
+    return "\n".join(
+        [
+            "\\documentclass[firaSans,alternative]{documentcv}",
+            "\\hypersetup{",
+            f"  pdftitle={{{_tex_escape(title)}}},",
+            f"  pdfauthor={{{_tex_escape(who)}}},",
+            "  pdfsubject={Curriculum Vitae}",
+            "}",
+            f"\\name{{}}{{{_tex_escape(who)}}}",
+            f"\\tagline{{{_tex_escape(tagline)}}}",
+            "\\socialinfo{",
+            social_block,
+            "}",
+            f"\\headline{{{_tex_rich(headline)}}}",
+            "\\begin{document}",
+            "\\makecvheader[harvard]",
+            "\\makecvfooter",
+            "{\\textsc{}}",
+            f"{{\\textsc{{{_tex_escape(who)}}}}}",
+            "{\\thepage}",
+            "\\input{01experience}",
+            "\\input{02education}",
+            "\\end{document}",
+            "",
+        ]
+    )
+
+
+def _personal_experience(document: dict, role: str, lang: str) -> str:
+    lines = ["\\sectionTitle{Experience}{\\faSuitcase}", "\\begin{experiences}"]
+    jobs = sorted(document.get("jobs") or [], key=lambda item: item.get("sort_order", 0))
+    wrote = False
+    for job in jobs:
+        translation = (job.get("translations") or {}).get(lang)
+        if not isinstance(translation, dict):
+            continue
+        bullets = []
+        for activity in job.get("activities") or []:
+            if activity.get("enabled", True) is False:
+                continue
+            body = _activity_body(activity, role, lang)
+            if not body or (activity.get("kind") or "bullet") == "heading":
+                if body and (activity.get("kind") or "") == "heading":
+                    bullets.append(f"            \\item {_tex_escape(body)}")
+                continue
+            bullets.append(f"            \\item {_tex_escape(body)}")
+        if not bullets:
+            continue
+        wrote = True
+        start = _month_label(str(job.get("start_date") or ""))
+        end = "present" if not job.get("end_date") else _month_label(str(job.get("end_date")))
+        skills = ", ".join(str(name) for name in (job.get("skills") or []) if str(name).strip())
+        lines.extend(
+            [
+                "  \\experience",
+                f"\t{{{start}}}{{{_tex_escape(str(translation.get('title') or ''))}}}"
+                f"{{{_tex_escape(str(translation.get('company') or ''))}}}"
+                f"{{{_tex_escape(str(translation.get('location') or ''))}}}",
+                f"    {{{end}}}{{",
+                "        \\begin{itemize}",
+                *bullets,
+                "        \\end{itemize}",
+                "        }",
+                f"        {{{_tex_escape(skills)}}}",
+            ]
+        )
+    if not wrote:
+        lines.append("  % no experience")
+    lines.append("\\end{experiences}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _education_tex(document: dict, lang: str) -> str:
+    lines = ["\\sectionTitle{Education}{\\faMortarBoard}", "\\begin{education}"]
+    for item in _education_for(document, lang):
+        period = re.sub(r"(?<!-)-(?!-)", "--", item["period"])
+        lines.extend(
+            [
+                "  \\educationentry",
+                f"    {{{_tex_escape(period)}}}",
+                f"    {{{_tex_escape(item['title'])}}}",
+                f"    {{{_tex_escape(item['detail'])}}}",
+                "",
+            ]
+        )
+    lines.append("\\end{education}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _month_label(value: str) -> str:
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    parts = value.split("-")
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        return value
+    month = int(parts[1])
+    if month < 1 or month > 12:
+        return value
+    return f"{months[month - 1]} {parts[0][2:]}"
 
 
 def project_root() -> Path:
@@ -325,14 +694,16 @@ def project_root() -> Path:
 
 
 def publish_pdf(pdf: Path, role: str, *, root: Path | None = None) -> Path:
-    """Copy a compiled CV into <project>/cv/<role>/ so it stays at hand."""
-    folder = (root if root is not None else project_root()) / "cv" / role
+    """Copy a compiled CV into <project>/documents/ so it stays at hand."""
+    del role
+    files = _CV_FILES.get()
+    if root is None and files and files.get("publish"):
+        folder = Path(files["publish"])
+    else:
+        folder = (root if root is not None else project_root()) / "documents"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / pdf.name
     shutil.copyfile(pdf, target)
-    for stale in folder.glob("*_cv_*.pdf"):
-        if stale != target:
-            stale.unlink()
     return target
 
 
@@ -374,11 +745,15 @@ def _use_hand_template(
     switched = _switch_template_items(experience.read_text(encoding="utf-8"), document)
     switched = _append_missing_items(switched, document, role, lang)
     (out_dir / "01experience.tex").write_text(switched, encoding="utf-8")
-    for name in ("02education.tex", "03projects.tex", "documentcv.cls"):
+    for name in ("03projects.tex", "documentcv.cls"):
         src = source / name
         if not src.is_file():
             raise DomainError(f"CV template is missing {name}.")
         shutil.copyfile(src, out_dir / name)
+    education = source / "02education.tex"
+    if not education.is_file():
+        raise DomainError("CV template is missing 02education.tex.")
+    (out_dir / "02education.tex").write_text(_education_tex(document, lang), encoding="utf-8")
     person = document.get("person") or {}
     who = " ".join(
         part for part in (str(person.get("given_name") or "").strip(), str(person.get("family_name") or "").strip()) if part
@@ -416,9 +791,27 @@ def _fill_template_header(tex: str, *, tagline: str, headline: str, person: str 
             end = start
             while end < len(lines) and "}" not in lines[end]:
                 end += 1
-            lines[start : end + 1] = [f"\\headline{{{_tex_escape(headline)}}}\n"]
+            lines[start : end + 1] = [f"\\headline{{{_tex_rich(headline)}}}\n"]
             tex = "".join(lines)
     return tex
+
+
+def _tex_rich(text: str) -> str:
+    """Turn **bold** and *cursive* into LaTeX, and escape the rest."""
+    pattern = re.compile(r"\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*")
+    parts: list[str] = []
+    cursor = 0
+    for match in pattern.finditer(text):
+        parts.append(_tex_escape(text[cursor : match.start()]))
+        if match.group(1) is not None:
+            parts.append(r"\textbf{\textit{" + _tex_escape(match.group(1)) + "}}")
+        elif match.group(2) is not None:
+            parts.append(r"\textbf{" + _tex_escape(match.group(2)) + "}")
+        else:
+            parts.append(r"\textit{" + _tex_escape(match.group(3)) + "}")
+        cursor = match.end()
+    parts.append(_tex_escape(text[cursor:]))
+    return "".join(parts)
 
 
 def _tex_escape(text: str) -> str:
@@ -556,6 +949,9 @@ def merge_template_skills(current: list[str], template: list[str]) -> tuple[list
 
 
 def toggles_path() -> Path:
+    files = _CV_FILES.get()
+    if files and files.get("toggles"):
+        return Path(files["toggles"])
     return Path(__file__).resolve().parents[2] / ".dev" / "cv-skill-toggles.json"
 
 
@@ -858,21 +1254,19 @@ def apply_activity_edit(
             raise DomainError("Write the description first.")
         if len(text) > 600:
             raise DomainError("Keep the description under 600 characters.")
-        attached = _new_description_skills(skills if skills else [skill])
-        if not attached:
-            raise DomainError("Attach the description to a skill on this job.")
+        attached = _new_description_skills(skills if skills else ([skill] if skill else []))
         current = [str(name) for name in (job.get("skills") or [])]
         for name in attached:
             if name not in current:
                 current.append(name)
         job["skills"] = current
-        activities.append(
-            {
-                "texts": {role: {lang: text}},
-                "skills": attached,
-                "enabled": True,
-            }
-        )
+        created = {
+            "texts": {role: {lang: text}},
+            "enabled": True,
+        }
+        if attached:
+            created["skills"] = attached
+        activities.append(created)
     elif op in {"enable", "disable", "attach"}:
         activity = _activity_at(activities, index)
         if op == "attach":
@@ -892,6 +1286,123 @@ def omit_disabled_activities(document: dict) -> None:
             for activity in job.get("activities") or []
             if activity.get("enabled", True) is not False
         ]
+
+
+def export_document(document: dict, *, include_commented: bool) -> dict:
+    """Copy the CV document for JSON export. Commented descriptions stay only when asked."""
+    exported = copy.deepcopy(document)
+    if not include_commented:
+        omit_disabled_activities(exported)
+    return exported
+
+
+def export_markdown(document: dict, role: str, lang: str, *, include_commented: bool) -> str:
+    """Render one role and language as Markdown. Commented descriptions stay only when asked."""
+    source = export_document(document, include_commented=include_commented)
+    view = view_document(source, role, lang)
+    person = source.get("person") if isinstance(source.get("person"), dict) else {}
+    who = " ".join(
+        part
+        for part in (str(person.get("given_name") or "").strip(), str(person.get("family_name") or "").strip())
+        if part
+    )
+    lines = [f"# {who or 'CV'}", ""]
+    if view.get("tagline"):
+        lines.extend([str(view["tagline"]), ""])
+    contact = [
+        str(person.get(key)).strip()
+        for key in ("email", "phone", "linkedin", "github", "address")
+        if person.get(key)
+    ]
+    if contact:
+        lines.extend([" · ".join(contact), ""])
+    if view.get("headline"):
+        lines.extend([str(view["headline"]), ""])
+    skills = [str(name) for name in view.get("skills") or [] if str(name).strip()]
+    if skills:
+        lines.extend(["## Skills", "", ", ".join(skills), ""])
+    if view.get("jobs"):
+        lines.extend(["## Experience", ""])
+        for job in view["jobs"]:
+            lines.append(f"### {job.get('title') or 'Role'}")
+            lines.append("")
+            company = str(job.get("company") or "").strip()
+            if company:
+                lines.append(company)
+            start = str(job.get("start_date") or "").strip()
+            end = str(job.get("end_date") or "").strip() or "present"
+            when = " – ".join(part for part in (start, end) if part)
+            location = str(job.get("location") or "").strip()
+            meta = " · ".join(part for part in (when, location) if part)
+            if meta:
+                lines.append(meta)
+            job_skills = [str(name) for name in job.get("skills") or [] if str(name).strip()]
+            if job_skills:
+                lines.append(", ".join(job_skills))
+            lines.append("")
+            for activity in job.get("activities") or []:
+                body = str(activity.get("body") or "").strip()
+                if not body:
+                    continue
+                if activity.get("enabled") is False:
+                    body = f"{body} *(commented)*"
+                if activity.get("kind") == "heading":
+                    lines.append(f"**{body}**")
+                else:
+                    lines.append(f"- {body}")
+            lines.append("")
+    education = view.get("education") or []
+    if education:
+        lines.extend(["## Education", ""])
+        for entry in education:
+            parts = [str(entry.get("title") or "").strip(), str(entry.get("period") or "").strip(), str(entry.get("detail") or "").strip()]
+            lines.append("- " + " · ".join(part for part in parts if part))
+        lines.append("")
+    talks = _talks_for(source, lang)
+    if talks:
+        lines.extend(["## Publications and presentations", ""])
+        for entry in talks:
+            parts = [str(entry.get("title") or "").strip(), str(entry.get("period") or "").strip(), str(entry.get("detail") or "").strip()]
+            lines.append("- " + " · ".join(part for part in parts if part))
+        lines.append("")
+    spoken = _spoken_for(source, lang)
+    if spoken:
+        lines.extend(["## Languages", ""])
+        for name in spoken:
+            lines.append(f"- {name}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _talks_for(document: dict, lang: str) -> list[dict]:
+    entries = []
+    for item in document.get("talks") or []:
+        translation = (item.get("translations") or {}).get(lang)
+        if not isinstance(translation, dict):
+            continue
+        title = str(translation.get("title") or "").strip()
+        if not title:
+            continue
+        entries.append(
+            {
+                "period": str(item.get("period") or ""),
+                "title": title,
+                "detail": str(translation.get("detail") or ""),
+            }
+        )
+    return entries
+
+
+def _spoken_for(document: dict, lang: str) -> list[str]:
+    names = []
+    for item in document.get("languages") or []:
+        labels = item.get("names") if isinstance(item, dict) else None
+        if not isinstance(labels, dict):
+            continue
+        name = str(labels.get(lang) or "").strip()
+        if name:
+            names.append(name)
+    return names
 
 
 def _switch_template_items(tex: str, document: dict) -> str:

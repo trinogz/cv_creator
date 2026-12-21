@@ -31,10 +31,26 @@ from jobtracker.services import (
     summary,
     cv_catalog,
     cv_compile,
+    cv_export,
     cv_pdf_file,
     cv_save_activity,
+    cv_save_copy,
+    cv_save_education,
     cv_save_skills,
     cv_view,
+    create_user,
+    delete_user,
+    letter_compile,
+    letter_pdf_file,
+    letter_save,
+    letter_view,
+    set_letter_link,
+    list_templates,
+    list_users,
+    prepare_people,
+    select_template,
+    save_user,
+    select_user,
 )
 
 METHODS = {
@@ -51,8 +67,22 @@ METHODS = {
     "cv_catalog": cv_catalog,
     "cv_view": cv_view,
     "cv_compile": cv_compile,
+    "cv_export": cv_export,
     "cv_save_skills": cv_save_skills,
     "cv_save_activity": cv_save_activity,
+    "cv_save_copy": cv_save_copy,
+    "cv_save_education": cv_save_education,
+    "list_users": list_users,
+    "create_user": create_user,
+    "save_user": save_user,
+    "select_user": select_user,
+    "delete_user": delete_user,
+    "list_templates": list_templates,
+    "select_template": select_template,
+    "letter_view": letter_view,
+    "letter_save": letter_save,
+    "letter_compile": letter_compile,
+    "set_letter_link": set_letter_link,
 }
 
 
@@ -99,15 +129,23 @@ def serve_http(ctx: Context, host: str, port: int) -> None:
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - stdlib handler name
-            match = re.fullmatch(
+            path_only = self.path.split("?", 1)[0]
+            cv_match = re.fullmatch(
                 r"/cv/([a-z0-9_]+)/([a-z]{2})(?:\.pdf|/[a-z0-9_]+\.pdf)",
-                self.path.split("?", 1)[0],
+                path_only,
             )
-            if match is None:
+            letter_match = re.fullmatch(
+                r"/letter/([a-z]{2})(?:\.pdf|/[a-z0-9_]+\.pdf)",
+                path_only,
+            )
+            if cv_match is None and letter_match is None:
                 self.send_error(404)
                 return
             try:
-                path = cv_pdf_file(match.group(1), match.group(2))
+                if letter_match is not None:
+                    path = letter_pdf_file(ctx, letter_match.group(1))
+                else:
+                    path = cv_pdf_file(ctx, cv_match.group(1), cv_match.group(2))
             except (NotFoundError, DomainError):
                 self.send_error(404)
                 return
@@ -170,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         sample = None
     database = Database(args.db)
     ctx = Context(db=database, sample_csv=sample)
+    prepare_people(ctx)
     print("jobtracker ready", file=sys.stderr)
     if args.http:
         host, port = _split_host_port(args.http)

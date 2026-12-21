@@ -7,6 +7,10 @@ from jobtracker.cv import (
     _projects_like_template,
     annotate_skills,
     apply_activity_edit,
+    apply_copy_edit,
+    apply_education_edit,
+    _education_tex,
+    _tex_rich,
     pdf_filename,
     pdf_freshness,
     publish_pdf,
@@ -65,19 +69,19 @@ def test_a_pdf_is_current_only_when_it_is_newer_than_the_source():
     assert pdf_freshness(10, 20) == "stale"
 
 
-def test_the_pdf_uses_the_person_position_and_language_in_its_name():
+def test_the_pdf_uses_the_position_and_person_in_its_name():
     document = _document()
-    assert pdf_filename(document, "en", "python_web_developer") == "python_web_developer_cv_en.pdf"
+    assert pdf_filename(document, "en", "python_web_developer") == "cv_python_web_developer_ada_lovelace.pdf"
     document["roles"]["data_scientist"]["en"]["tagline"] = "Data Scientist | Software Dev"
-    assert pdf_filename(document, "en", "data_scientist") == "software_dev_cv_en.pdf"
+    assert pdf_filename(document, "en", "data_scientist") == "cv_software_dev_ada_lovelace.pdf"
 
 
 def test_a_compiled_pdf_is_copied_into_the_project_cv_folder(tmp_path):
-    source = tmp_path / "build" / "software_dev_cv_en.pdf"
+    source = tmp_path / "build" / "cv_software_dev_ada_lovelace.pdf"
     source.parent.mkdir()
     source.write_bytes(b"%PDF")
     copied = publish_pdf(source, "data_scientist", root=tmp_path)
-    assert copied == tmp_path / "cv" / "data_scientist" / source.name
+    assert copied == tmp_path / "documents" / source.name
     assert copied.read_bytes() == b"%PDF"
 
 
@@ -149,6 +153,17 @@ def test_commented_template_lines_are_descriptions_attached_to_a_skill():
         skills=["Python", "PostgreSQL"],
     )
     assert again["jobs"][0]["activities"][-1]["skills"] == ["Python", "PostgreSQL"]
+    bare = apply_activity_edit(
+        document,
+        "data_scientist",
+        "en",
+        sort_order=0,
+        op="add",
+        body="A line with no skill yet.",
+    )
+    assert bare["jobs"][0]["activities"][-1]["body"] == "A line with no skill yet."
+    assert bare["jobs"][0]["activities"][-1]["skills"] == []
+    assert document["jobs"][1]["skills"] == ["Python", "PostgreSQL"]
 
 
 def test_a_switched_off_description_is_commented_for_the_pdf():
@@ -333,6 +348,53 @@ def test_adding_a_skill_to_a_role_stays_on_that_roles_jobs():
     assert document["jobs"][1]["skills"] == ["Python"]
 
 
+def test_the_view_includes_the_pickup_paragraph_and_education_for_the_language():
+    document = _document()
+    document["education"] = [
+        {
+            "period": "2015-2018",
+            "translations": {
+                "en": {"title": "Master in Computer Science", "detail": "University of Bonn, Germany"},
+                "de": {"title": "Master in Informatik", "detail": "Universität Bonn"},
+            },
+        }
+    ]
+    view = view_document(document, "python_web_developer", "en")
+    assert view["headline"] == "Web"
+    assert view["education"] == [
+        {
+            "index": 0,
+            "period": "2015-2018",
+            "title": "Master in Computer Science",
+            "detail": "University of Bonn, Germany",
+        }
+    ]
+    apply_copy_edit(
+        document,
+        "python_web_developer",
+        "en",
+        tagline="Python Web Developer",
+        headline="Builds web services.",
+    )
+    apply_education_edit(
+        document,
+        "en",
+        op="update",
+        index=0,
+        period="2015-2018",
+        title="Master in Computer Science",
+        detail="University of Bonn",
+    )
+    updated = view_document(document, "python_web_developer", "en")
+    assert updated["headline"] == "Builds web services."
+    assert updated["education"][0]["detail"] == "University of Bonn"
+    assert document["roles"]["data_scientist"]["en"]["headline"] == "Models"
+    tex = _education_tex(document, "en")
+    assert "\\educationentry" in tex
+    assert "{2015--2018}" in tex
+    assert "{Master in Computer Science}" in tex
+
+
 def test_education_and_projects_follow_the_template_commands():
     education = _education_like_template(
         "\\sectionTitle{Education}{\\faMortarBoard}\n"
@@ -359,6 +421,11 @@ def test_education_and_projects_follow_the_template_commands():
     )
     assert projects.index("{Tree Trie}") < projects.index("{\\github{example/trie}}")
     assert projects.index("{\\github{example/trie}}") < projects.index("{2020}")
+
+
+def test_pickup_markup_becomes_bold_and_cursive_in_latex():
+    assert _tex_rich("A **bold** and *cursive* line.") == r"A \textbf{bold} and \textit{cursive} line."
+    assert _tex_rich("***both***") == r"\textbf{\textit{both}}"
 
 
 def test_compile_header_uses_the_hand_template():

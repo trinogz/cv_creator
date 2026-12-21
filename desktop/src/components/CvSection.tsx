@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { rpc } from "../api";
 import { lastCompiled } from "../format";
 import { orderSkills } from "../skills";
+import { SkillPicker } from "./SkillPicker";
 
 type PdfState = "current" | "stale" | "missing";
 
@@ -17,6 +18,17 @@ interface CvCatalog {
   person: { given_name: string; family_name: string };
   roles: CvRole[];
   languages: Array<{ code: string; name: string }>;
+}
+
+interface TemplateChoice {
+  id: string;
+  name: string;
+  ready: boolean;
+}
+
+interface TemplateCatalog {
+  selected: string;
+  templates: TemplateChoice[];
 }
 
 interface CvActivity {
@@ -38,6 +50,11 @@ interface CvSkill {
   enabled: boolean;
 }
 
+function roleLabel(item: CvRole, role: string, lang: string, formRole: string): string {
+  if (item.slug === role && formRole.trim()) return formRole.trim();
+  return item.names[lang] || item.slug;
+}
+
 function asSkill(skill: CvSkill | string): CvSkill {
   if (typeof skill === "string") return { name: skill, enabled: true };
   return { name: skill.name, enabled: skill.enabled !== false };
@@ -54,12 +71,19 @@ interface CvJob {
   activities: CvActivity[];
 }
 
+interface CvEducation {
+  index: number;
+  period: string;
+  title: string;
+  detail: string;
+}
+
 interface CvView {
   tagline: string;
   headline: string;
   skills: CvSkill[];
   jobs: CvJob[];
-  template_jobs?: CvJob[];
+  education?: CvEducation[];
   pdf_ready: boolean;
   pdf_state?: PdfState;
   pdf_compiled_on?: string | null;
@@ -68,13 +92,21 @@ interface CvView {
 
 export function CvSection() {
   const [catalog, setCatalog] = useState<CvCatalog | null>(null);
-  const [role, setRole] = useState(DEFAULT_ROLE);
-  const [lang, setLang] = useState(DEFAULT_LANG);
+  const [templates, setTemplates] = useState<TemplateCatalog | null>(null);
+  const [role, setRole] = useState("");
+  const [lang, setLang] = useState("");
   const [view, setView] = useState<CvView | null>(null);
   const [pdfState, setPdfState] = useState<PdfState>("missing");
   const [compiledOn, setCompiledOn] = useState<string | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editingHeader, setEditingHeader] = useState(false);
+  const [taglineDraft, setTaglineDraft] = useState("");
+  const [headlineDraft, setHeadlineDraft] = useState("");
+  const headlineRef = useRef<HTMLTextAreaElement>(null);
+  const [editingEducation, setEditingEducation] = useState(false);
+  const [educationDraft, setEducationDraft] = useState<CvEducation[]>([]);
+  const [newEducation, setNewEducation] = useState({ period: "", title: "", detail: "" });
 
   useEffect(() => {
     let cancelled = false;
@@ -94,10 +126,22 @@ export function CvSection() {
       .catch((caught: unknown) => {
         if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load the CV.");
       });
+    rpc<TemplateCatalog>("list_templates")
+      .then((next) => {
+        if (!cancelled) setTemplates(next);
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load templates.");
+      });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    setEditingHeader(false);
+    setEditingEducation(false);
+  }, [role, lang]);
 
   useEffect(() => {
     if (!role || !lang) return;
@@ -115,6 +159,17 @@ export function CvSection() {
       cancelled = true;
     };
   }, [role, lang]);
+
+  async function chooseTemplate(id: string) {
+    const choice = templates?.templates.find((item) => item.id === id);
+    if (!choice?.ready) return;
+    setError(null);
+    try {
+      setTemplates(await rpc<TemplateCatalog>("select_template", { id }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not use that template.");
+    }
+  }
 
   function notePdf(next: Pick<CvView, "pdf_ready" | "pdf_state" | "pdf_compiled_on" | "pdf_url">) {
     setPdfState(next.pdf_state ?? (next.pdf_ready ? "stale" : "missing"));
@@ -174,52 +229,213 @@ export function CvSection() {
     window.open(url, "_blank", "noopener");
   }
 
+  function markHeadline(mark: string) {
+    const field = headlineRef.current;
+    const start = field?.selectionStart ?? headlineDraft.length;
+    const end = field?.selectionEnd ?? headlineDraft.length;
+    const selected = headlineDraft.slice(start, end);
+    const next = `${headlineDraft.slice(0, start)}${mark}${selected}${mark}${headlineDraft.slice(end)}`;
+    setHeadlineDraft(next);
+    window.requestAnimationFrame(() => {
+      field?.focus();
+      field?.setSelectionRange(start + mark.length, end + mark.length);
+    });
+  }
+
+  async function saveCopy() {
+    setError(null);
+    try {
+      const next = await rpc<CvView>("cv_save_copy", {
+        role,
+        lang,
+        tagline: taglineDraft,
+        headline: headlineDraft,
+      });
+      setView(next);
+      notePdf(next);
+      setCatalog((current) =>
+        current
+          ? {
+              ...current,
+              roles: current.roles.map((item) =>
+                item.slug === role ? { ...item, names: { ...item.names, [lang]: next.tagline } } : item,
+              ),
+            }
+          : current,
+      );
+      setEditingHeader(false);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not save the header.");
+    }
+  }
+
+  async function saveEducation(entry: CvEducation) {
+    setError(null);
+    try {
+      const next = await rpc<CvView>("cv_save_education", {
+        role,
+        lang,
+        op: "update",
+        index: entry.index,
+        period: entry.period,
+        title: entry.title,
+        detail: entry.detail,
+      });
+      setView(next);
+      notePdf(next);
+      setEducationDraft(next.education ?? []);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not save that education.");
+    }
+  }
+
+  async function addEducation() {
+    setError(null);
+    try {
+      const next = await rpc<CvView>("cv_save_education", {
+        role,
+        lang,
+        op: "add",
+        period: newEducation.period,
+        title: newEducation.title,
+        detail: newEducation.detail,
+      });
+      setView(next);
+      notePdf(next);
+      setEducationDraft(next.education ?? []);
+      setNewEducation({ period: "", title: "", detail: "" });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not add that education.");
+    }
+  }
+
+  async function removeEducation(index: number) {
+    setError(null);
+    try {
+      const next = await rpc<CvView>("cv_save_education", { role, lang, op: "remove", index });
+      setView(next);
+      notePdf(next);
+      setEducationDraft(next.education ?? []);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not remove that education.");
+    }
+  }
+
   const person = [catalog?.person.given_name, catalog?.person.family_name].filter(Boolean).join(" ");
   const compiledLabel = pdfState === "missing" || !compiledOn ? "" : lastCompiled(compiledOn);
 
   return (
     <section className="cv" aria-label="CV">
-      <header className="cv-head">
+      <div className="cv-controls">
+        <label>
+          <span className="cv-label">Role</span>
+          <select aria-label="Role" value={role} onChange={(event) => setRole(event.target.value)}>
+            {catalog?.roles.map((item) => (
+              <option key={item.slug} value={item.slug}>
+                {roleLabel(item, role, lang, editingHeader ? taglineDraft : (view?.tagline ?? ""))}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span className="cv-label">Language</span>
+          <select aria-label="Language" value={lang} onChange={(event) => setLang(event.target.value)}>
+            {catalog?.languages.map((item) => (
+              <option key={item.code} value={item.code}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span className="cv-label">Template</span>
+          <select
+            aria-label="Template"
+            value={templates?.selected ?? ""}
+            onChange={(event) => void chooseTemplate(event.target.value)}
+          >
+            {(templates?.templates ?? []).map((item) => (
+              <option key={item.id} value={item.id} disabled={!item.ready}>
+                {item.ready ? item.name : `${item.name} (not connected yet)`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className={`pdf-button ${pdfState}`}
+          aria-label={compiling ? "Compiling CV" : pdfState === "current" ? "Open PDF" : "Compile CV"}
+          title={compiledLabel || undefined}
+          onClick={() => void (pdfState === "current" && !compiling ? openPdf() : compile())}
+          disabled={!role || !lang || compiling}
+        >
+          <PdfIcon />
+          {compiledLabel && <span className="pdf-last">{compiledLabel}</span>}
+        </button>
+      </div>
+      <header className={editingHeader ? "cv-head editing" : "cv-head"}>
         <div>
           <h2>{person || "CV"}</h2>
-          <p>{view?.tagline}</p>
+          {editingHeader ? (
+            <div className="cv-header-edit">
+              <label>
+                <span className="cv-label">Header</span>
+                <input aria-label="Header" value={taglineDraft} onChange={(event) => setTaglineDraft(event.target.value)} />
+              </label>
+              <label>
+                <span className="cv-label">Pickup paragraph</span>
+                <div className="cv-format">
+                  <button type="button" className="bold" aria-label="Bold" onClick={() => markHeadline("**")}>
+                    B
+                  </button>
+                  <button type="button" className="cursive" aria-label="Cursive" onClick={() => markHeadline("*")}>
+                    I
+                  </button>
+                </div>
+                <textarea
+                  ref={headlineRef}
+                  aria-label="Pickup paragraph"
+                  value={headlineDraft}
+                  onChange={(event) => setHeadlineDraft(event.target.value)}
+                />
+              </label>
+              <div className="cv-edit-actions">
+                <button type="button" className="primary" onClick={() => void saveCopy()}>
+                  Save
+                </button>
+                <button type="button" className="ghost" onClick={() => setEditingHeader(false)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <p>{view?.tagline}</p>
+              {view?.headline && (
+                <p className="cv-pickup">
+                  <RichText text={view.headline} />
+                </p>
+              )}
+            </>
+          )}
         </div>
+        {view && !editingHeader && (
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Edit header"
+            onClick={() => {
+              setTaglineDraft(view.tagline);
+              setHeadlineDraft(view.headline);
+              setEditingHeader(true);
+            }}
+          >
+            ✎
+          </button>
+        )}
       </header>
       {error && <p role="alert">{error}</p>}
       <form className="cv-form" onSubmit={(event) => event.preventDefault()}>
-        <div className="cv-controls">
-          <label>
-            <span className="cv-label">Role</span>
-            <select aria-label="Role" value={role} onChange={(event) => setRole(event.target.value)}>
-              {catalog?.roles.map((item) => (
-                <option key={item.slug} value={item.slug}>
-                  {item.names[lang] || item.slug}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className="cv-label">Language</span>
-            <select aria-label="Language" value={lang} onChange={(event) => setLang(event.target.value)}>
-              {catalog?.languages.map((item) => (
-                <option key={item.code} value={item.code}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            className={`pdf-button ${pdfState}`}
-            aria-label={compiling ? "Compiling CV" : pdfState === "current" ? "Open PDF" : "Compile CV"}
-            title={compiledLabel || undefined}
-            onClick={() => void (pdfState === "current" && !compiling ? openPdf() : compile())}
-            disabled={!role || !lang || compiling}
-          >
-            <PdfIcon />
-            {compiledLabel && <span className="pdf-last">{compiledLabel}</span>}
-          </button>
-        </div>
         <div>
           <span className="cv-label">Skills for this role</span>
           <SkillEditor
@@ -272,38 +488,129 @@ export function CvSection() {
             </article>
           ))}
         </div>
+        <section className="cv-education" aria-label="Education">
+          <header className="detail-title">
+            <h3>Education</h3>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={editingEducation ? "Close education editor" : "Edit education"}
+              onClick={() => {
+                setEducationDraft(view?.education ?? []);
+                setEditingEducation((value) => !value);
+              }}
+            >
+              {editingEducation ? "×" : "✎"}
+            </button>
+          </header>
+          {editingEducation ? (
+            <div className="cv-education-edit">
+              {educationDraft.map((entry) => (
+                <div key={entry.index} className="cv-education-row">
+                  <input
+                    aria-label="Education period"
+                    value={entry.period}
+                    onChange={(event) =>
+                      setEducationDraft((rows) =>
+                        rows.map((row) => (row.index === entry.index ? { ...row, period: event.target.value } : row)),
+                      )
+                    }
+                  />
+                  <input
+                    aria-label="Education title"
+                    value={entry.title}
+                    onChange={(event) =>
+                      setEducationDraft((rows) =>
+                        rows.map((row) => (row.index === entry.index ? { ...row, title: event.target.value } : row)),
+                      )
+                    }
+                  />
+                  <input
+                    aria-label="Education detail"
+                    value={entry.detail}
+                    onChange={(event) =>
+                      setEducationDraft((rows) =>
+                        rows.map((row) => (row.index === entry.index ? { ...row, detail: event.target.value } : row)),
+                      )
+                    }
+                  />
+                  <button type="button" className="ghost" onClick={() => void saveEducation(entry)}>
+                    Save
+                  </button>
+                  <button type="button" className="ghost" onClick={() => void removeEducation(entry.index)}>
+                    Remove
+                  </button>
+                </div>
+              ))}
+              <div className="cv-education-row">
+                <input
+                  aria-label="New education period"
+                  placeholder="Period"
+                  value={newEducation.period}
+                  onChange={(event) => setNewEducation({ ...newEducation, period: event.target.value })}
+                />
+                <input
+                  aria-label="New education title"
+                  placeholder="Title"
+                  value={newEducation.title}
+                  onChange={(event) => setNewEducation({ ...newEducation, title: event.target.value })}
+                />
+                <input
+                  aria-label="New education detail"
+                  placeholder="School"
+                  value={newEducation.detail}
+                  onChange={(event) => setNewEducation({ ...newEducation, detail: event.target.value })}
+                />
+                <button type="button" className="primary" onClick={() => void addEducation()}>
+                  Add
+                </button>
+              </div>
+            </div>
+          ) : (
+            <ul className="cv-education-list">
+              {(view?.education ?? []).map((entry) => (
+                <li key={entry.index}>
+                  <strong>{entry.title}</strong>
+                  <span>{entry.period}</span>
+                  {entry.detail && <span>{entry.detail}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </form>
-      <section className="cv-preview" aria-label="LaTeX preview">
-        <h3>Preview</h3>
-        <p className="cv-headline">{view?.tagline}</p>
-        {view?.headline && <p>{view.headline}</p>}
-        {(view?.jobs ?? []).map((job) => {
-          const included = job.activities.filter((activity) => activity.enabled !== false);
-          const skills = job.skills.map(asSkill).filter((skill) => skill.enabled).map((skill) => skill.name);
-          return (
-            <article key={job.sort_order}>
-              <header>
-                <strong>{job.title}</strong>
-                <span>{job.company}</span>
-              </header>
-              <p className="hint">
-                {job.start_date}
-                {job.end_date ? ` – ${job.end_date}` : " – present"}
-                {job.location ? ` · ${job.location}` : ""}
-              </p>
-              {skills.length > 0 && <p className="preview-skills">{skills.join(", ")}</p>}
-              <ul>
-                {included.map((activity) => (
-                  <li key={activity.index} className={activity.kind === "heading" ? "cv-heading" : undefined}>
-                    {activity.body}
-                  </li>
-                ))}
-              </ul>
-            </article>
-          );
-        })}
-      </section>
     </section>
+  );
+}
+
+function RichText({ text }: { text: string }) {
+  const pattern = /\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*/g;
+  const nodes: Array<string | { bold?: boolean; cursive?: boolean; text: string }> = [];
+  let cursor = 0;
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    if (start > cursor) nodes.push(text.slice(cursor, start));
+    if (match[1]) nodes.push({ bold: true, cursive: true, text: match[1] });
+    else if (match[2]) nodes.push({ bold: true, text: match[2] });
+    else nodes.push({ cursive: true, text: match[3] ?? "" });
+    cursor = start + match[0].length;
+  }
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return (
+    <>
+      {nodes.map((node, index) => {
+        if (typeof node === "string") return <span key={index}>{node}</span>;
+        if (node.bold && node.cursive) {
+          return (
+            <strong key={index}>
+              <em>{node.text}</em>
+            </strong>
+          );
+        }
+        if (node.bold) return <strong key={index}>{node.text}</strong>;
+        return <em key={index}>{node.text}</em>;
+      })}
+    </>
   );
 }
 
@@ -445,7 +752,7 @@ function ActivityList({
 
   async function add() {
     const text = body.trim();
-    if (!text || picked.length === 0) return;
+    if (!text) return;
     const saved = await onChange({ op: "add", body: text, skills: picked });
     if (!saved) return;
     setBody("");
@@ -510,115 +817,11 @@ function ActivityList({
           onChange={setPicked}
           onCreate={createSkill}
         />
-        <button type="button" className="ghost" disabled={!body.trim() || picked.length === 0} onClick={() => void add()}>
+        <button type="button" className="ghost" disabled={!body.trim()} onClick={() => void add()}>
           Add
         </button>
       </div>
     </div>
-  );
-}
-
-function SkillPicker({
-  names,
-  selected,
-  open,
-  label,
-  onOpen,
-  onChange,
-  onCreate,
-}: {
-  names: string[];
-  selected: string[];
-  open: boolean;
-  label: string;
-  onOpen: () => void;
-  onChange: (next: string[]) => void;
-  onCreate?: (name: string) => void;
-}) {
-  const root = useRef<HTMLSpanElement>(null);
-  const [fresh, setFresh] = useState("");
-
-  function commitFresh() {
-    const next = fresh.trim();
-    setFresh("");
-    if (next) onCreate?.(next);
-  }
-
-  useEffect(() => {
-    if (!open) return;
-    function onPointer(event: PointerEvent) {
-      if (!root.current?.contains(event.target as Node)) onOpen();
-    }
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onOpen();
-    }
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, onOpen]);
-
-  return (
-    <span className="skill-picker" ref={root}>
-      <button
-        type="button"
-        className={selected.length > 0 ? "skill-picker-button on" : "skill-picker-button"}
-        aria-label={label}
-        aria-expanded={open}
-        onClick={onOpen}
-      >
-        <SkillIcon />
-      </button>
-      {open && (
-        <div className="skill-menu" role="group" aria-label={label}>
-          <div className="skill-menu-items">
-            {names.map((name) => {
-              const checked = selected.includes(name);
-              return (
-                <button
-                  key={name}
-                  type="button"
-                  className={checked ? "on" : undefined}
-                  aria-pressed={checked}
-                  onClick={() => onChange(checked ? selected.filter((item) => item !== name) : [...selected, name])}
-                >
-                  <span className="check" aria-hidden="true">{checked ? "✓" : ""}</span>
-                  {name}
-                </button>
-              );
-            })}
-          </div>
-          {onCreate && (
-            <input
-              className="skill-create"
-              aria-label="New skill"
-              placeholder="New skill"
-              value={fresh}
-              onChange={(event) => setFresh(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  commitFresh();
-                }
-              }}
-            />
-          )}
-        </div>
-      )}
-    </span>
-  );
-}
-
-function SkillIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M4 6.5h9v2H4v-2zm0 4.5h9v2H4v-2zm0 4.5h6v2H4v-2zm11.2-7.2 1.4-1.4 3.8 3.8-1.4 1.4-3.8-3.8zm-1.1 4.1 1.4 1.4 4.5-4.5 1.4 1.4-5.9 5.9-2.8-2.8 1.4-1.4z"
-      />
-    </svg>
   );
 }
 

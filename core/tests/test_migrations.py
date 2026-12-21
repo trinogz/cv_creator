@@ -9,7 +9,7 @@ from jobtracker.repository import Database
 def test_fresh_database_migrates_once_and_reopens(tmp_path):
     path = tmp_path / "applications.db"
     database = Database(path)
-    assert database.schema_version() == 3
+    assert database.schema_version() == 5
     tables = {
         row[0]
         for row in database.conn.execute(
@@ -22,6 +22,7 @@ def test_fresh_database_migrates_once_and_reopens(tmp_path):
         "applications",
         "application_contacts",
         "events",
+        "application_letters",
         "schema_migrations",
     } <= tables
     database.conn.execute(
@@ -32,7 +33,7 @@ def test_fresh_database_migrates_once_and_reopens(tmp_path):
     database.close()
 
     reopened = Database(path)
-    assert reopened.schema_version() == 3
+    assert reopened.schema_version() == 5
     name = reopened.conn.execute("SELECT name FROM companies").fetchone()["name"]
     assert name == "Google"
     reopened.close()

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Modal } from "./Modal";
+import { PlatformSelect } from "./PlatformSelect";
 
 export interface NewApplicationDraft {
   company_name: string;
@@ -31,12 +32,13 @@ export function emptyApplicationDraft(): NewApplicationDraft {
 
 interface ApplicationDialogProps {
   draft: NewApplicationDraft;
+  sources: string[];
   onDraft: (draft: NewApplicationDraft) => void;
   onClose: () => void;
   onCreate: (payload: Record<string, unknown>) => Promise<void>;
 }
 
-export function ApplicationDialog({ draft, onDraft, onClose, onCreate }: ApplicationDialogProps) {
+export function ApplicationDialog({ draft, sources, onDraft, onClose, onCreate }: ApplicationDialogProps) {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -101,12 +103,10 @@ export function ApplicationDialog({ draft, onDraft, onClose, onCreate }: Applica
         </label>
         <label>
           Platform
-          <input
-            name="source"
-            autoComplete="off"
-            placeholder="LinkedIn, referral, company site"
+          <PlatformSelect
             value={draft.source}
-            onChange={(event) => update("source", event.target.value)}
+            sources={sources}
+            onChange={(value) => update("source", value)}
           />
         </label>
         <label>

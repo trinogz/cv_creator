@@ -12,9 +12,11 @@ import {
 } from "../format";
 import type { Application, Draft, TimelineEvent } from "../types";
 import { Modal } from "./Modal";
+import { PlatformSelect } from "./PlatformSelect";
 
 interface DetailProps {
   application: Application;
+  sources: string[];
   narrow: boolean;
   onBack: () => void;
   onReload: () => void;
@@ -22,7 +24,7 @@ interface DetailProps {
   onFavorite: () => void;
 }
 
-export function Detail({ application, narrow, onBack, onReload, onDeleted, onFavorite }: DetailProps) {
+export function Detail({ application, sources, narrow, onBack, onReload, onDeleted, onFavorite }: DetailProps) {
   const formId = useId();
   const [draft, setDraft] = useState<Draft>(() => toDraft(application));
   const [baseline, setBaseline] = useState<Draft>(() => toDraft(application));
@@ -307,6 +309,7 @@ export function Detail({ application, narrow, onBack, onReload, onDeleted, onFav
           )}
         </div>
       )}
+      <LetterLinks application={application} onReload={onReload} onError={setError} />
       {!editing && (
         <dl className="facts">
           <Fact label="Recruiter" value={application.recruiter_name} />
@@ -343,9 +346,10 @@ export function Detail({ application, narrow, onBack, onReload, onDeleted, onFav
         </label>
         <label>
           Platform
-          <input
+          <PlatformSelect
             value={draft.source}
-            onChange={(event) => update("source", event.target.value)}
+            sources={sources}
+            onChange={(value) => update("source", value)}
           />
         </label>
         <label>
@@ -417,6 +421,61 @@ export function Detail({ application, narrow, onBack, onReload, onDeleted, onFav
         </Modal>
       )}
     </article>
+  );
+}
+
+function LetterLinks({
+  application,
+  onReload,
+  onError,
+}: {
+  application: Application;
+  onReload: () => void;
+  onError: (message: string | null) => void;
+}) {
+  const [linking, setLinking] = useState(false);
+  const letters = application.letters ?? [];
+
+  async function toggle(lang: string, attached: boolean) {
+    setLinking(true);
+    onError(null);
+    try {
+      await rpc("set_letter_link", { application_id: application.id, lang, attached });
+      onReload();
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : "Could not attach that cover letter.");
+    } finally {
+      setLinking(false);
+    }
+  }
+
+  return (
+    <section className="letter-links" aria-label="Cover letters">
+      <h3>Cover letter</h3>
+      {letters.length === 0 ? (
+        <p className="hint">Write a cover letter before attaching one.</p>
+      ) : (
+        <ul className="attach-list">
+          {letters.map((letter) => (
+            <li key={letter.lang}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={letter.attached}
+                  disabled={linking}
+                  aria-label={`Attach the ${letter.name} cover letter`}
+                  onChange={(event) => void toggle(letter.lang, event.target.checked)}
+                />
+                <span>
+                  <strong>{letter.name}</strong>
+                  {letter.recipient ? <span className="hint">{letter.recipient}</span> : null}
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

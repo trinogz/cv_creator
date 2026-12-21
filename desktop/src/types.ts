@@ -13,6 +13,13 @@ export interface TimelineEvent {
   notes: string;
 }
 
+export interface LetterAttachment {
+  lang: string;
+  name: string;
+  recipient: string;
+  attached: boolean;
+}
+
 export interface Application {
   id: number;
   company_name: string | null;
@@ -29,6 +36,7 @@ export interface Application {
   applied_on: string | null;
   last_event_on: string | null;
   events: TimelineEvent[];
+  letters?: LetterAttachment[];
   created_at: string;
   updated_at: string;
 }
@@ -38,6 +46,29 @@ export interface Summary {
   by_status: Record<string, number>;
   by_chances: Record<string, number>;
   sources: string[];
+}
+
+export interface Person {
+  id: number;
+  given_name: string;
+  family_name: string;
+  email: string | null;
+  phone: string | null;
+  linkedin: string | null;
+  github: string | null;
+  address: string | null;
+  shared_cv: boolean;
+}
+
+export interface PeopleState {
+  users: Person[];
+  active_id: number;
+  people_section: boolean;
+}
+
+export function personName(person: Pick<Person, "given_name" | "family_name"> | null | undefined): string {
+  const name = [person?.given_name, person?.family_name].filter(Boolean).join(" ");
+  return name || "Person";
 }
 
 export interface Meta {

@@ -3,10 +3,15 @@ import { rpc } from "./api";
 import { ApplicationDialog, emptyApplicationDraft, type NewApplicationDraft } from "./components/ApplicationDialog";
 import { ApplicationList } from "./components/ApplicationList";
 import { CvSection } from "./components/CvSection";
+import { LetterSection } from "./components/LetterSection";
 import { Detail } from "./components/Detail";
+import { ExportSection } from "./components/ExportSection";
+import { PeopleSection } from "./components/PeopleSection";
+import { TemplatesSection } from "./components/TemplatesSection";
+import { PersonMenu } from "./components/PersonMenu";
 import { STATUS_LABELS, STATUS_ORDER } from "./format";
 import { pathForSection, sectionFromPath, type Section } from "./routes";
-import type { Application, Summary } from "./types";
+import type { Application, PeopleState, Person, Summary } from "./types";
 
 export default function App() {
   const [applications, setApplications] = useState<Application[]>([]);
@@ -24,6 +29,7 @@ export default function App() {
   const [narrow, setNarrow] = useState(false);
   const [showDetail, setShowDetail] = useState(false);
   const [section, setSection] = useState<Section>(() => sectionFromPath(window.location.pathname));
+  const [people, setPeople] = useState<PeopleState | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query), 200);
@@ -48,11 +54,13 @@ export default function App() {
         query: debouncedQuery,
         status,
       }),
+      rpc<PeopleState>("list_users"),
     ])
-      .then(([nextSummary, list]) => {
+      .then(([nextSummary, list, nextPeople]) => {
         if (cancelled) return;
         setSummary(nextSummary);
         setApplications(list.applications);
+        setPeople(nextPeople);
         setReady(true);
       })
       .catch((caught: unknown) => {
@@ -144,6 +152,21 @@ export default function App() {
     setRefreshToken((value) => value + 1);
   }
 
+  async function applyPeople(next: PeopleState) {
+    setPeople(next);
+    setSelectedId(null);
+    setShowDetail(false);
+    reload();
+  }
+
+  async function selectPerson(id: number) {
+    try {
+      await applyPeople(await rpc<PeopleState>("select_user", { id }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not switch person.");
+    }
+  }
+
   function select(id: number) {
     setSelectedId(id);
     setShowDetail(true);
@@ -179,10 +202,27 @@ export default function App() {
     <div className="app">
       <div className="top">
         <header className="topbar">
-          <div className="brand">
-            <strong>Applications</strong>
-            <span>{summary ? `${summary.total} listed` : "Local"}</span>
-          </div>
+          <PersonMenu
+            people={people}
+            onSelect={(id) => void selectPerson(id)}
+            onCreate={async (given, family) => {
+              await applyPeople(await rpc<PeopleState>("create_user", { given_name: given, family_name: family }));
+            }}
+            onSave={async (person: Person) => {
+              await applyPeople(
+                await rpc<PeopleState>("save_user", {
+                  id: person.id,
+                  given_name: person.given_name,
+                  family_name: person.family_name,
+                  email: person.email ?? "",
+                  phone: person.phone ?? "",
+                  linkedin: person.linkedin ?? "",
+                  github: person.github ?? "",
+                  address: person.address ?? "",
+                }),
+              );
+            }}
+          />
           <nav className="sections" aria-label="Sections">
             <a
               href="/jobs"
@@ -197,6 +237,36 @@ export default function App() {
               onClick={(event) => openSection("cv", event)}
             >
               CV
+            </a>
+            <a
+              href="/letter"
+              aria-current={section === "letter" ? "page" : undefined}
+              onClick={(event) => openSection("letter", event)}
+            >
+              Letter
+            </a>
+            <a
+              href="/export"
+              aria-current={section === "export" ? "page" : undefined}
+              onClick={(event) => openSection("export", event)}
+            >
+              Export
+            </a>
+            {people?.people_section && (
+              <a
+                href="/people"
+                aria-current={section === "people" ? "page" : undefined}
+                onClick={(event) => openSection("people", event)}
+              >
+                People
+              </a>
+            )}
+            <a
+              href="/templates"
+              aria-current={section === "templates" ? "page" : undefined}
+              onClick={(event) => openSection("templates", event)}
+            >
+              Templates
             </a>
           </nav>
           {section === "applications" && <label className="search">
@@ -232,7 +302,15 @@ export default function App() {
         )}
       </div>
       {section === "cv" ? (
-        <CvSection />
+        <CvSection key={people?.active_id ?? "cv"} />
+      ) : section === "letter" ? (
+        <LetterSection key={people?.active_id ?? "letter"} />
+      ) : section === "export" ? (
+        <ExportSection key={people?.active_id ?? "export"} />
+      ) : section === "people" && people ? (
+        <PeopleSection people={people} onChange={(next) => void applyPeople(next)} />
+      ) : section === "templates" ? (
+        <TemplatesSection />
       ) : (
       <div className={narrow && showDetail ? "workspace show-detail" : "workspace"}>
         <aside className="inspector">
@@ -240,6 +318,7 @@ export default function App() {
             {selected ? (
               <Detail
                 application={selected}
+                sources={summary?.sources ?? []}
                 narrow={narrow}
                 onBack={() => setShowDetail(false)}
                 onReload={reload}
@@ -284,6 +363,7 @@ export default function App() {
       {creating && (
         <ApplicationDialog
           draft={newDraft}
+          sources={summary?.sources ?? []}
           onDraft={setNewDraft}
           onClose={() => setCreating(false)}
           onCreate={async (payload) => {

@@ -4,6 +4,8 @@ __pycache__/
 *.pyc
 .dev/
 cv/
+letters/
+documents/
 *.db
 *.db-wal
 *.db-shm

@@ -135,6 +135,56 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX idx_events_application ON events(application_id, occurred_on);
         """,
     ),
+    (
+        4,
+        """
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY,
+            given_name TEXT NOT NULL DEFAULT '',
+            family_name TEXT NOT NULL DEFAULT '',
+            email TEXT,
+            phone TEXT,
+            linkedin TEXT,
+            github TEXT,
+            address TEXT,
+            shared_cv INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        INSERT INTO users (
+            id, given_name, family_name, shared_cv, created_at, updated_at
+        ) VALUES (1, '', '', 1, datetime('now'), datetime('now'));
+
+        INSERT INTO app_settings(key, value) VALUES ('active_user_id', '1');
+
+        ALTER TABLE applications ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;
+
+        DROP INDEX idx_applications_import_key;
+
+        CREATE UNIQUE INDEX idx_applications_user_import
+            ON applications(user_id, import_key);
+
+        CREATE INDEX idx_applications_user ON applications(user_id);
+        """,
+    ),
+    (
+        5,
+        """
+        CREATE TABLE application_letters (
+            application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+            lang TEXT NOT NULL CHECK (lang IN ('en', 'de', 'es', 'pt')),
+            PRIMARY KEY (application_id, lang)
+        );
+
+        CREATE INDEX idx_application_letters_lang ON application_letters(lang);
+        """,
+    ),
 )
 
 
